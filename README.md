@@ -107,9 +107,11 @@ A text with too many digits for `MAX_BITS` is `TooLarge` before its digits are l
 
 ## What is proved
 
-`rack build` checks this, with Rattle toolchain 0.3.58: every function ends, never panics and stays in bounds, for every
-argument. No function has a precondition. Printing with `Display` or `Debug` is only proved to stay in bounds. As with any Rattle
-code, running out of memory or stack is not covered.
+`rack build` checks this, with Rattle toolchain 0.3.58: every function ends, never panics and stays in bounds, for
+every argument, and does nothing beside its result but allocate memory: it reads and writes no file, clock or device.
+So a crate that limits what its own functions may do can call them. No function has a precondition. Printing with
+`Display` or `Debug` is only proved to stay in bounds. As with any Rattle code, running out of memory or stack is not
+covered.
 
 **Only tested:** that the results are right. No contract states them. The expected values were worked out apart from this
 code, on Python's exact integers and fractions:

@@ -4,7 +4,8 @@
 |---|---|
 | `rack.toml.wstemplate` | The can's name, toolchain, description and needs. Each commit writes `rack.toml` from it, with the commit's version: change this file, not `rack.toml` |
 | `rack.toml` | The can's manifest. `rack lock` writes `MODULE.bazel` and `BUILD.bazel` from it |
-| `src/`, `specs/`, `proofs/` | The can's source, and its proofs |
+| `src/` | The can's source and its tests |
+| `specs/`, `proofs/` | What its functions may do beside their results, and the loops' invariants |
 
 You need rack, the project tool of RattleRack, and its toolchain 0.3.58. Before a change is done:
 

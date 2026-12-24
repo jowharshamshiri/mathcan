@@ -1,4 +1,4 @@
 -- Copyright 2026 The mathcan contributors
 -- SPDX-License-Identifier: Apache-2.0
 
--- The can's contracts name no definitions of their own.
+pub mod Allows
