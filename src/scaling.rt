@@ -1,0 +1,57 @@
+// Copyright 2026 The mathcan contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Rewritten in Rattle from musl's scalbn.c:
+// Copyright © 2005-2020 Rich Felker, et al.
+// SPDX-License-Identifier: MIT
+// The whole notice is in NOTICE.
+
+//! Products by powers of two.
+
+use core::num::MaybeNan;
+
+use crate::floats::{Real, real};
+
+/// 2^1023.
+const TWO_TO_1023: Real = 8.98846567431157953865e+307;
+/// 2^-1022 × 2^53, by which scaling down keeps its last rounding to the end.
+const TWO_TO_MINUS_969: Real = 2.00416836000897277800e-292;
+
+/// 2^`n`, for n from -1022 to 1023.
+fn power_of_two(n: i32) -> Real
+    requires { (pos 0 ≤ℤ n +ℤ pos 1022) × (n ≤ℤ pos 1023) }
+{
+    real(((n + 1023) as u64) << 52)
+}
+
+/// x × 2^n, rounded once.
+pub(crate) fn scale(x: Real, n: i32) -> Real {
+    if n > 1023 {
+        let y = x * TWO_TO_1023;
+        if n > 2046 {
+            let y = y * TWO_TO_1023;
+            if n > 3069 {
+                return y * TWO_TO_1023;
+            }
+            return y * power_of_two(n - 2046);
+        }
+        return y * power_of_two(n - 1023);
+    }
+    if n < -1022 {
+        let y = x * TWO_TO_MINUS_969;
+        if n < -1991 {
+            let y = y * TWO_TO_MINUS_969;
+            if n < -2960 {
+                return y * power_of_two(-1022);
+            }
+            return y * power_of_two(n + 1938);
+        }
+        return y * power_of_two(n + 969);
+    }
+    x * power_of_two(n)
+}
+
+/// `x` × 2^`exponent`, rounded once, to nearest with ties to even. A zero, an infinity or a NaN stays one.
+pub fn ldexp(x: f64, exponent: i32) -> f64 {
+    f64::from_bits(scale(MaybeNan::new(x), exponent).to_bits())
+}

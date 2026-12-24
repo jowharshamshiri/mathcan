@@ -1,0 +1,10 @@
+schema = 1
+name = "mathcan"
+kind = "lib"
+version = "{{ project.version }}"
+toolchain = "0.3.58"
+description = "Integers of any size, the exact sum of floats, the length of a vector, products by powers of two, and 16-bit floats"
+homepage = "https://github.com/jowharshamshiri/mathcan"
+license = "Apache-2.0"
+
+[dependencies]

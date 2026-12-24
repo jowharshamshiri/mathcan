@@ -1,0 +1,57 @@
+// Copyright 2026 The mathcan contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The length of a vector. Every coordinate is scaled by the one power of two that brings the largest into [1, 2), so
+//! that no square overflows and none that matters underflows. The squares are summed in double-double arithmetic, and
+//! the root takes one Newton step on that sum.
+
+use crate::floats::{INFINITY_BITS, NAN_BITS, Real, TWO, magnitude, real};
+use crate::scaling::scale;
+
+/// The length of the vector with these coordinates: the root of the sum of their squares, which overflows only if the
+/// result does. +∞ if any is infinite, even beside a NaN; else a NaN if any is one; +0 for none.
+pub fn hypot(coordinates: &[f64]) -> f64 {
+    // An infinity gives +∞, even beside a NaN.
+    for &value in coordinates {
+        if magnitude(value.to_bits()) == INFINITY_BITS {
+            return f64::from_bits(INFINITY_BITS);
+        }
+    }
+    let mut largest: u64 = 0;
+    for &value in coordinates {
+        let size = magnitude(value.to_bits());
+        if size > INFINITY_BITS {
+            return f64::from_bits(NAN_BITS);
+        }
+        if size > largest {
+            largest = size;
+        }
+    }
+    if largest == 0 {
+        // No value, or only zeros.
+        return 0.0;
+    }
+    // The power of two that brings the largest into [1, 2), or a subnormal largest up by 2^1074.
+    let field = (largest >> 52) % 2048;
+    let shift: i32 = if field == 0 { 1074 } else { 1023 - field as i32 };
+    // The sum of the squares as sum + error, each square exact as square + square_error.
+    let mut sum: Real = 0.0;
+    let mut error: Real = 0.0;
+    for &value in coordinates {
+        let a = scale(real(magnitude(value.to_bits())), shift);
+        let square = a * a;
+        let square_error = a.mul_add(a, -square);
+        let total = sum + square;
+        let from_square = total - sum;
+        let total_error = (sum - (total - from_square)) + (square - from_square);
+        sum = total;
+        error = error + (total_error + square_error);
+    }
+    let high_part = sum + error;
+    let low_part = error - (high_part - sum);
+    // The root, and one Newton step on the whole sum: root + (sum - root²) / (2 root).
+    let root = high_part.sqrt();
+    let residual = (-root).mul_add(root, high_part) + low_part;
+    let root = root + residual / (TWO * root);
+    f64::from_bits(scale(root, 0 - shift).to_bits())
+}

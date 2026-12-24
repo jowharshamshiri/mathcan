@@ -1,0 +1,188 @@
+// Copyright 2026 The mathcan contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Integers from and to doubles and text.
+
+use std::string::String;
+use std::vec::Vec;
+
+use crate::error::BigIntError;
+use crate::floats::{INFINITY_BITS, SIGN};
+use crate::integer::{BigInt, MAX_BITS};
+use crate::magnitude;
+
+/// 2^52, the implicit bit of a normal double.
+const HIDDEN: u64 = 0x10_0000_0000_0000;
+
+/// A finite double without its sign: `mantissa × 2^exponent`.
+#[derive(Clone, Copy)]
+struct Finite {
+    mantissa: u64,
+    exponent: i64,
+}
+
+/// Whether the bits are a NaN's or an infinity's.
+fn is_special(bits: u64) -> bool
+    ensures { result ≡ eqb (bits / 4503599627370496 % 2048) 2047 }
+{
+    (bits / HIDDEN) % 2048 == 2047
+}
+
+/// Whether the sign bit is set.
+fn is_negative(bits: u64) -> bool {
+    bits >= SIGN
+}
+
+/// The magnitude of a finite double: a mantissa below 2^53 and an exponent from -1074 to 971.
+fn finite(bits: u64) -> Finite
+    requires { bits / 4503599627370496 % 2048 ≢ 2047 }
+    ensures {
+        (result.mantissa < 9007199254740992) × (pos 0 -ℤ pos 1074 ≤ℤ result.exponent) × (result.exponent ≤ℤ pos 971)
+    }
+{
+    let biased = (bits / HIDDEN) % 2048;
+    let fraction = bits % HIDDEN;
+    if biased == 0 {
+        return Finite { mantissa: fraction, exponent: -1074 };
+    }
+    Finite { mantissa: fraction + HIDDEN, exponent: biased as i64 - 1075 }
+}
+
+/// The integer part of `mantissa × 2^exponent`.
+fn integer_part(value: Finite) -> Vec<u32>
+    requires { (pos 0 -ℤ pos 1074 ≤ℤ value.exponent) × (value.exponent ≤ℤ pos 971) }
+{
+    let limbs = magnitude::from_u64(value.mantissa);
+    if value.exponent >= 0 {
+        return magnitude::shift_left(&limbs, value.exponent as u64);
+    }
+    magnitude::shift_right(&limbs, (0 - value.exponent) as u128)
+}
+
+/// The integer part of the double with these bits; `None` for a NaN or an infinity.
+pub(crate) fn truncated(bits: u64) -> Option<BigInt> {
+    if is_special(bits) {
+        return None;
+    }
+    Some(BigInt::from_parts(is_negative(bits), integer_part(finite(bits))))
+}
+
+/// The bits of the double nearest the integer, ties to even; ±∞ beyond the largest double.
+pub(crate) fn nearest_double(a: &BigInt) -> u64 {
+    let sign = if a.is_negative() { SIGN } else { 0 };
+    let bits = a.bits();
+    if bits == 0 {
+        return 0;
+    }
+    if bits > 1024 {
+        return sign + INFINITY_BITS;
+    }
+    // The top 54 bits: 53 of a significand and one to round by, and whether any bit below them is set.
+    let top: u64;
+    let mut sticky = false;
+    if bits <= 54 {
+        top = magnitude::low_u64(a.limbs()) << (54 - bits) as u32;
+    } else {
+        let cut = bits - 54;
+        top = magnitude::low_u64(&magnitude::shift_right(a.limbs(), cut));
+        sticky = magnitude::any_below(a.limbs(), cut);
+    }
+    let mut significand = (top / 2) % (2 * HIDDEN);
+    if top % 2 == 1 && (sticky || significand % 2 == 1) {
+        significand += 1;
+    }
+    // The value is significand × 2^(bits - 53), with the significand from 2^52 to 2^53.
+    let mut exponent = bits as u64 - 1;
+    if significand >= 2 * HIDDEN {
+        significand = HIDDEN;
+        exponent += 1;
+    }
+    if exponent > 1023 {
+        return sign + INFINITY_BITS;
+    }
+    // The exponent field, and the significand without its leading bit.
+    sign + (exponent + 1023) * HIDDEN + significand % HIDDEN
+}
+
+/// The number of bits that a digit in `radix` adds at least: the floor of log2 of the radix.
+fn least_bits_per_digit(radix: u32) -> u64 {
+    let mut bits: u64 = 0;
+    while bits < 6 && (2u64 << bits) <= radix as u64 {
+        bits += 1;
+    }
+    bits
+}
+
+/// The value of an ASCII digit in `radix`, its letters in either case; `None` for any other byte.
+fn digit_value(byte: u8, radix: u32) -> Option<u32>
+    ensures { (value : ℕ) → result ≡ Some value → value < radix }
+{
+    let value = if byte >= b'0' && byte <= b'9' {
+        (byte - b'0') as u32
+    } else if byte >= b'a' && byte <= b'z' {
+        (byte - b'a') as u32 + 10
+    } else if byte >= b'A' && byte <= b'Z' {
+        (byte - b'A') as u32 + 10
+    } else {
+        return None;
+    };
+    if value < radix { Some(value) } else { None }
+}
+
+/// The integer that `text` writes in `radix`, from 2 to 36: digits, after a `+` or a `-` or neither.
+pub(crate) fn parsed(text: &[u8], radix: u32) -> Result<BigInt, BigIntError> {
+    if radix < 2 || radix > 36 {
+        return Err(BigIntError::InvalidRadix);
+    }
+    let mut first = 0;
+    let mut negative = false;
+    if text.len() > 0 && (text[0] == b'-' || text[0] == b'+') {
+        negative = text[0] == b'-';
+        first = 1;
+    }
+    if first == text.len() {
+        return Err(BigIntError::NoDigits);
+    }
+    while first < text.len() && text[first] == b'0' {
+        first += 1;
+    }
+    // A number of n digits is at least radix^(n - 1).
+    let count = (text.len() - first) as u128;
+    if count > 0 && (count - 1) * least_bits_per_digit(radix) as u128 > MAX_BITS as u128 {
+        return Err(BigIntError::TooLarge);
+    }
+    // Digits go in by groups whose value fits a limb.
+    let mut limbs: Vec<u32> = Vec::new();
+    let mut scale: u64 = 1;
+    let mut part: u64 = 0;
+    let mut k = first;
+    while k < text.len() {
+        let digit = match digit_value(text[k], radix) {
+            Some(value) => value as u64,
+            None => return Err(BigIntError::InvalidDigit { at: k }),
+        };
+        scale *= radix as u64;
+        part = part * radix as u64 + digit;
+        if scale * (radix as u64) >= magnitude::BASE || k + 1 == text.len() {
+            magnitude::mul_add(&mut limbs, scale as u32, part as u32);
+            scale = 1;
+            part = 0;
+        }
+        k += 1;
+    }
+    BigInt::bounded(negative, limbs)
+}
+
+/// The integer in `radix`, with lowercase letters, and a `-` before a negative one.
+pub(crate) fn written(a: &BigInt, radix: u32) -> String
+    requires { (2 ≤ radix) × (radix ≤ 36) }
+{
+    let mut out = String::new();
+    if a.is_negative() {
+        out.push('-');
+    }
+    for &digit in &magnitude::to_digits(a.limbs(), radix) {
+        out.push(digit as char);
+    }
+    out
+}

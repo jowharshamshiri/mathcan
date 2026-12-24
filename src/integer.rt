@@ -1,0 +1,391 @@
+// Copyright 2026 The mathcan contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Integers of any size.
+
+use std::cmp::Ordering;
+use std::fmt::{self, Debug, Display, Formatter};
+use std::str::FromStr;
+use std::string::String;
+use std::vec::Vec;
+
+use crate::conversion;
+use crate::error::BigIntError;
+use crate::magnitude;
+
+/// The most bits that a product, a power, a left shift or a text can give: 2^30, so 128 MiB. `add`, `subtract` and the
+/// bitwise functions have no limit, since they give at most one bit more than the longer operand has.
+pub const MAX_BITS: u64 = 1 << 30;
+
+/// An integer of any size. Two are equal when their values are.
+#[derive(Clone, PartialEq, Eq, Drop)]
+pub struct BigInt {
+    /// Never set for zero.
+    negative: bool,
+    /// Limbs of 32 bits, least significant first, with no zero limb at the top.
+    magnitude: Vec<u32>,
+}
+
+impl BigInt {
+    pub fn zero() -> BigInt {
+        BigInt { negative: false, magnitude: Vec::new() }
+    }
+
+    /// The integer of this sign and magnitude, trimmed, with zero never negative.
+    pub(crate) fn from_parts(negative: bool, magnitude: Vec<u32>) -> BigInt {
+        let mut limbs = magnitude;
+        magnitude::trim(&mut limbs);
+        let zero = limbs.len() == 0;
+        BigInt { negative: negative && !zero, magnitude: limbs }
+    }
+
+    /// The same, or `TooLarge` beyond `MAX_BITS` bits.
+    pub(crate) fn bounded(negative: bool, magnitude: Vec<u32>) -> Result<BigInt, BigIntError> {
+        if magnitude::bit_length(&magnitude) > MAX_BITS as u128 {
+            return Err(BigIntError::TooLarge);
+        }
+        Ok(BigInt::from_parts(negative, magnitude))
+    }
+
+    pub(crate) fn limbs(&self) -> &[u32] {
+        &self.magnitude
+    }
+
+    /// The number of bits of the magnitude.
+    pub(crate) fn bits(&self) -> u128
+        ensures { result < 2 ^ 70 }
+    {
+        magnitude::bit_length(&self.magnitude)
+    }
+
+    pub fn is_zero(&self) -> bool {
+        magnitude::is_zero(&self.magnitude)
+    }
+
+    /// Whether this is below zero.
+    pub fn is_negative(&self) -> bool {
+        self.negative && !self.is_zero()
+    }
+
+    /// The number of bits of the magnitude, without the sign: 0 for zero, and 8 for 255 and -255.
+    pub fn bit_length(&self) -> u64 {
+        let bits = self.bits();
+        // No memory holds an integer whose length passes a u64.
+        if bits > u64::MAX as u128 { u64::MAX } else { bits as u64 }
+    }
+
+    pub fn compare(&self, other: &BigInt) -> Ordering {
+        let negative = self.is_negative();
+        let other_negative = other.is_negative();
+        if negative && !other_negative {
+            return Ordering::Less;
+        }
+        if other_negative && !negative {
+            return Ordering::Greater;
+        }
+        if negative {
+            magnitude::compare(&other.magnitude, &self.magnitude)
+        } else {
+            magnitude::compare(&self.magnitude, &other.magnitude)
+        }
+    }
+
+    /// Reads digits in `radix`, from 2 to 36, after a `+`, a `-` or neither. Letters are digits from 10 on, in either
+    /// case. Nothing else may be there, such as spaces or a `0x`.
+    pub fn from_text(text: &str, radix: u32) -> Result<BigInt, BigIntError> {
+        conversion::parsed(text.as_bytes(), radix)
+    }
+
+    /// The digits in `radix`, from 2 to 36, with lowercase letters, and a `-` before a negative integer.
+    pub fn to_text(&self, radix: u32) -> Result<String, BigIntError> {
+        if radix < 2 || radix > 36 {
+            return Err(BigIntError::InvalidRadix);
+        }
+        Ok(conversion::written(self, radix))
+    }
+
+    /// `x` without its fraction; `None` for a NaN or an infinity.
+    pub fn from_f64(x: f64) -> Option<BigInt> {
+        conversion::truncated(x.to_bits())
+    }
+
+    /// The nearest double, ties to even; an infinity beyond the largest double.
+    pub fn to_f64(&self) -> f64 {
+        f64::from_bits(conversion::nearest_double(self))
+    }
+
+    pub fn negate(&self) -> BigInt {
+        BigInt::from_parts(!self.is_negative(), magnitude::trimmed(&self.magnitude))
+    }
+
+    pub fn add(&self, other: &BigInt) -> BigInt {
+        signed_sum(self.is_negative(), &self.magnitude, other.is_negative(), &other.magnitude)
+    }
+
+    pub fn subtract(&self, other: &BigInt) -> BigInt {
+        signed_sum(self.is_negative(), &self.magnitude, !other.is_negative(), &other.magnitude)
+    }
+
+    /// The product; `TooLarge` beyond `MAX_BITS` bits.
+    pub fn multiply(&self, other: &BigInt) -> Result<BigInt, BigIntError> {
+        // Zero first: the other operand may have more than MAX_BITS bits.
+        if self.is_zero() || other.is_zero() {
+            return Ok(BigInt::zero());
+        }
+        // A product of numbers of p and q bits has at least p + q - 1 bits.
+        if self.bits() + other.bits() > MAX_BITS as u128 + 1 {
+            return Err(BigIntError::TooLarge);
+        }
+        let negative = self.is_negative() != other.is_negative();
+        BigInt::bounded(negative, magnitude::multiply(&self.magnitude, &other.magnitude))
+    }
+
+    /// The quotient, rounded toward zero, and the remainder, which has the sign of `self`.
+    pub fn divide(&self, divisor: &BigInt) -> Result<(BigInt, BigInt), BigIntError> {
+        if divisor.is_zero() {
+            return Err(BigIntError::DivisionByZero);
+        }
+        let (quotient, rest) = magnitude::divide(&self.magnitude, &divisor.magnitude);
+        let negative = self.is_negative();
+        Ok((
+            BigInt::from_parts(negative != divisor.is_negative(), quotient),
+            BigInt::from_parts(negative, rest),
+        ))
+    }
+
+    /// `self` to the power `exponent`, 1 for the exponent 0; `TooLarge` beyond `MAX_BITS` bits.
+    pub fn power(&self, exponent: u64) -> Result<BigInt, BigIntError> {
+        if exponent == 0 {
+            return Ok(BigInt::from_parts(false, magnitude::from_u64(1)));
+        }
+        let base_bits = self.bits();
+        if base_bits == 0 {
+            return Ok(BigInt::zero());
+        }
+        let negative = self.is_negative() && exponent % 2 == 1;
+        if base_bits == 1 {
+            return Ok(BigInt::from_parts(negative, magnitude::from_u64(1)));
+        }
+        // From here on the base is at least 2, so the power has more bits than the exponent's value.
+        if exponent > MAX_BITS {
+            return Err(BigIntError::TooLarge);
+        }
+        // A base of b bits to the power p is at least 2^((b - 1) × p).
+        if (base_bits - 1) * exponent as u128 >= MAX_BITS as u128 {
+            return Err(BigIntError::TooLarge);
+        }
+        // Left to right, so that each partial power is at most the result.
+        let mut result = magnitude::from_u64(1);
+        let mut bit: u32 = 31;
+        while bit > 0 {
+            bit -= 1;
+            result = magnitude::multiply(&result, &result);
+            if (exponent >> bit) % 2 == 1 {
+                result = magnitude::multiply(&result, &self.magnitude);
+            }
+            if magnitude::bit_length(&result) > MAX_BITS as u128 {
+                return Err(BigIntError::TooLarge);
+            }
+        }
+        BigInt::bounded(negative, result)
+    }
+
+    /// `self` × 2^`count`; `TooLarge` beyond `MAX_BITS` bits.
+    pub fn shift_left(&self, count: u64) -> Result<BigInt, BigIntError> {
+        if self.is_zero() {
+            return Ok(BigInt::zero());
+        }
+        // The result has exactly `count` more bits.
+        if self.bits() + count as u128 > MAX_BITS as u128 {
+            return Err(BigIntError::TooLarge);
+        }
+        BigInt::bounded(self.is_negative(), magnitude::shift_left(&self.magnitude, count))
+    }
+
+    /// `self` / 2^`count`, rounded toward -∞.
+    pub fn shift_right(&self, count: u64) -> BigInt {
+        let quotient = magnitude::shift_right(&self.magnitude, count as u128);
+        if self.is_negative() && magnitude::any_below(&self.magnitude, count as u128) {
+            // One further from zero, since bits that are set were shifted out.
+            return BigInt::from_parts(true, magnitude::add(&quotient, &magnitude::from_u64(1)));
+        }
+        BigInt::from_parts(self.is_negative(), quotient)
+    }
+
+    /// Every bit flipped, as in two's complement of unbounded width: -`self` - 1.
+    pub fn not(&self) -> BigInt {
+        let one = magnitude::from_u64(1);
+        if self.is_negative() {
+            BigInt::from_parts(false, magnitude::subtract(&self.magnitude, &one))
+        } else {
+            BigInt::from_parts(true, magnitude::add(&self.magnitude, &one))
+        }
+    }
+
+    /// The bits that both have, as in two's complement of unbounded width.
+    pub fn and(&self, other: &BigInt) -> BigInt {
+        bitwise(Bitwise::And, self, other)
+    }
+
+    /// The bits that either has, as in two's complement of unbounded width.
+    pub fn or(&self, other: &BigInt) -> BigInt {
+        bitwise(Bitwise::Or, self, other)
+    }
+
+    /// The bits that just one has, as in two's complement of unbounded width.
+    pub fn xor(&self, other: &BigInt) -> BigInt {
+        bitwise(Bitwise::Xor, self, other)
+    }
+}
+
+/// The sum of two signed magnitudes.
+fn signed_sum(a_negative: bool, a: &[u32], b_negative: bool, b: &[u32]) -> BigInt {
+    if a_negative == b_negative {
+        return BigInt::from_parts(a_negative, magnitude::add(a, b));
+    }
+    match magnitude::compare(a, b) {
+        Ordering::Less => BigInt::from_parts(b_negative, magnitude::subtract(b, a)),
+        Ordering::Equal => BigInt::zero(),
+        Ordering::Greater => BigInt::from_parts(a_negative, magnitude::subtract(a, b)),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Bitwise {
+    And,
+    Or,
+    Xor,
+}
+
+/// The operator on the two's complements of `a` and `b`, one limb wider than either, which holds both signs.
+fn bitwise(operator: Bitwise, a: &BigInt, b: &BigInt) -> BigInt {
+    let wider = if a.magnitude.len() > b.magnitude.len() { a.magnitude.len() } else { b.magnitude.len() };
+    let count = wider + 1;
+    let x = magnitude::twos_complement(&a.magnitude, a.is_negative(), count);
+    let y = magnitude::twos_complement(&b.magnitude, b.is_negative(), count);
+    let mut out: Vec<u32> = Vec::new();
+    let mut i = 0;
+    while i < count {
+        let p = magnitude::limb(&x, i);
+        let q = magnitude::limb(&y, i);
+        out.push(match operator {
+            Bitwise::And => p & q,
+            Bitwise::Or => p | q,
+            Bitwise::Xor => p ^ q,
+        });
+        i += 1;
+    }
+    let (negative, limbs) = magnitude::from_twos_complement(&out);
+    BigInt::from_parts(negative, limbs)
+}
+
+// ---- Text
+
+impl Display for BigInt {
+    /// In radix 10.
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&conversion::written(self, 10))
+    }
+}
+
+impl Debug for BigInt {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&conversion::written(self, 10))
+    }
+}
+
+impl FromStr for BigInt {
+    type Err = BigIntError;
+
+    /// Reads radix 10, as `from_text` does.
+    fn from_str(text: &str) -> Result<BigInt, BigIntError> {
+        BigInt::from_text(text, 10)
+    }
+}
+
+// ---- Rattle's own integers
+
+impl From<u128> for BigInt {
+    fn from(value: u128) -> BigInt {
+        BigInt::from_parts(false, magnitude::from_u128(value))
+    }
+}
+
+impl From<i128> for BigInt {
+    fn from(value: i128) -> BigInt {
+        BigInt::from_parts(value < 0, magnitude::from_u128(value.unsigned_abs()))
+    }
+}
+
+impl From<u64> for BigInt {
+    fn from(value: u64) -> BigInt {
+        BigInt::from_parts(false, magnitude::from_u64(value))
+    }
+}
+
+impl From<i64> for BigInt {
+    fn from(value: i64) -> BigInt {
+        BigInt::from_parts(value < 0, magnitude::from_u64(value.unsigned_abs()))
+    }
+}
+
+/// 2^127, the size of the least `i128`.
+const LEAST: u128 = 0x8000_0000_0000_0000_0000_0000_0000_0000;
+
+impl TryFrom<&BigInt> for u128 {
+    type Error = BigIntError;
+
+    fn try_from(value: &BigInt) -> Result<u128, BigIntError> {
+        if value.is_negative() || value.bits() > 128 {
+            return Err(BigIntError::OutOfRange);
+        }
+        Ok(magnitude::low_u128(value.limbs()))
+    }
+}
+
+impl TryFrom<&BigInt> for i128 {
+    type Error = BigIntError;
+
+    fn try_from(value: &BigInt) -> Result<i128, BigIntError> {
+        if value.bits() > 128 {
+            return Err(BigIntError::OutOfRange);
+        }
+        let size = magnitude::low_u128(value.limbs());
+        if size < LEAST {
+            return Ok(if value.is_negative() { 0 - size as i128 } else { size as i128 });
+        }
+        if size == LEAST && value.is_negative() {
+            return Ok(i128::MIN);
+        }
+        Err(BigIntError::OutOfRange)
+    }
+}
+
+impl TryFrom<&BigInt> for u64 {
+    type Error = BigIntError;
+
+    fn try_from(value: &BigInt) -> Result<u64, BigIntError> {
+        if value.is_negative() || value.bits() > 64 {
+            return Err(BigIntError::OutOfRange);
+        }
+        Ok(magnitude::low_u64(value.limbs()))
+    }
+}
+
+impl TryFrom<&BigInt> for i64 {
+    type Error = BigIntError;
+
+    fn try_from(value: &BigInt) -> Result<i64, BigIntError> {
+        if value.bits() > 64 {
+            return Err(BigIntError::OutOfRange);
+        }
+        let size = magnitude::low_u64(value.limbs()) as i128;
+        let signed = if value.is_negative() { 0 - size } else { size };
+        if signed < i64::MIN as i128 || signed > i64::MAX as i128 {
+            return Err(BigIntError::OutOfRange);
+        }
+        Ok(signed as i64)
+    }
+}

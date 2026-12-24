@@ -1,0 +1,32 @@
+// Copyright 2026 The mathcan contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The math that Rattle's standard library lacks: integers of any size, the exact sum of floats, the length of a
+//! vector, products by powers of two, and 16-bit floats. Sines, logarithms, powers, roots and rounding are methods
+//! of `f64`.
+//!
+//! Every function here ends, never panics and stays in bounds, for every argument: that is proved. That the results
+//! are right is only tested.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod conversion;
+mod error;
+mod floats;
+mod half;
+mod integer;
+mod length;
+mod magnitude;
+mod scaling;
+mod sum;
+
+pub use error::BigIntError;
+pub use half::{from_f16_bits, to_f16_bits};
+pub use integer::{BigInt, MAX_BITS};
+pub use length::hypot;
+pub use scaling::ldexp;
+pub use sum::fsum;
+
+#[cfg(test)]
+mod tests;

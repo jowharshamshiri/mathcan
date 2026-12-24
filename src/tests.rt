@@ -1,0 +1,1225 @@
+// Copyright 2026 The mathcan contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The expected values were worked out apart from this code, on Python's exact integers and fractions, and for the
+//! lengths with 1,200 decimal digits.
+
+use std::cmp::Ordering;
+use std::vec::Vec;
+
+use crate::{BigInt, BigIntError, MAX_BITS, from_f16_bits, fsum, hypot, ldexp, to_f16_bits};
+
+const SIGN: u64 = 0x8000_0000_0000_0000;
+const INFINITY: u64 = 0x7ff0_0000_0000_0000;
+const NAN: u64 = 0x7ff8_0000_0000_0000;
+
+/// The integer that `text` writes in radix 16.
+#[partial]
+fn hex(text: &str) -> BigInt {
+    match BigInt::from_text(text, 16) {
+        Ok(value) => value,
+        Err(_error) => panic!("no integer"),
+    }
+}
+
+#[partial]
+fn is(result: Result<BigInt, BigIntError>, expected: &str) -> bool {
+    match result {
+        Ok(value) => value == hex(expected),
+        Err(_error) => false,
+    }
+}
+
+#[partial]
+fn fails<T: Drop>(result: Result<T, BigIntError>, expected: BigIntError) -> bool {
+    match result {
+        Ok(_value) => false,
+        Err(error) => error == expected,
+    }
+}
+
+#[partial]
+fn writes(value: &BigInt, radix: u32, expected: &str) -> bool {
+    match value.to_text(radix) {
+        Ok(text) => text.as_bytes() == expected.as_bytes(),
+        Err(_error) => false,
+    }
+}
+
+/// Whether `x` has these bits.
+#[partial]
+fn has_bits(x: f64, bits: u64) -> bool {
+    x.to_bits() == bits
+}
+
+/// a, b, a + b, a - b, a × b, the quotient and remainder of a / b, and the bits of both, either and just one, all in
+/// radix 16. Two dashes stand where b is zero. The three rows after the 16th reach the step of long division that adds the divisor back.
+const PAIRS: [[&str; 10]; 24] = [
+    [
+        "0",
+        "0",
+        "0",
+        "0",
+        "0",
+        "--",
+        "--",
+        "0",
+        "0",
+        "0",
+    ],
+    [
+        "0",
+        "-1",
+        "-1",
+        "1",
+        "0",
+        "0",
+        "0",
+        "0",
+        "-1",
+        "-1",
+    ],
+    [
+        "1",
+        "-1",
+        "0",
+        "2",
+        "-1",
+        "-1",
+        "0",
+        "1",
+        "-1",
+        "-2",
+    ],
+    [
+        "-1",
+        "-1",
+        "-2",
+        "0",
+        "1",
+        "1",
+        "0",
+        "-1",
+        "-1",
+        "0",
+    ],
+    [
+        "ffffffff",
+        "1",
+        "100000000",
+        "fffffffe",
+        "ffffffff",
+        "ffffffff",
+        "0",
+        "1",
+        "ffffffff",
+        "fffffffe",
+    ],
+    [
+        "100000000",
+        "-1",
+        "ffffffff",
+        "100000001",
+        "-100000000",
+        "-100000000",
+        "0",
+        "100000000",
+        "-1",
+        "-100000001",
+    ],
+    [
+        "-100000000",
+        "ffffffff",
+        "-1",
+        "-1ffffffff",
+        "-ffffffff00000000",
+        "-1",
+        "-1",
+        "0",
+        "-1",
+        "-1",
+    ],
+    [
+        "ffffffffffffffff",
+        "1",
+        "10000000000000000",
+        "fffffffffffffffe",
+        "ffffffffffffffff",
+        "ffffffffffffffff",
+        "0",
+        "1",
+        "ffffffffffffffff",
+        "fffffffffffffffe",
+    ],
+    [
+        "-10000000000000000",
+        "1",
+        "-ffffffffffffffff",
+        "-10000000000000001",
+        "-10000000000000000",
+        "-10000000000000000",
+        "0",
+        "0",
+        "-ffffffffffffffff",
+        "-ffffffffffffffff",
+    ],
+    [
+        "ffffffffffffffffffffffff",
+        "ffffffffffffffffffffffff",
+        "1fffffffffffffffffffffffe",
+        "0",
+        "fffffffffffffffffffffffe000000000000000000000001",
+        "1",
+        "0",
+        "ffffffffffffffffffffffff",
+        "ffffffffffffffffffffffff",
+        "0",
+    ],
+    [
+        "-80000000000000000000000000000000",
+        "10000000000000001",
+        "-7ffffffffffffffeffffffffffffffff",
+        "-80000000000000010000000000000001",
+        "-800000000000000080000000000000000000000000000000",
+        "-7fffffffffffffff",
+        "-8000000000000001",
+        "0",
+        "-7ffffffffffffffeffffffffffffffff",
+        "-7ffffffffffffffeffffffffffffffff",
+    ],
+    [
+        "ffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "-10000000000000000000000000",
+        "ffffffffffffffffffffffffefffffffffffffffffffffffff",
+        "10000000000000000000000000fffffffffffffffffffffffff",
+        "-ffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000",
+        "-fffffffffffffffffffffffff",
+        "fffffffffffffffffffffffff",
+        "fffffffffffffffffffffffff0000000000000000000000000",
+        "-1",
+        "-fffffffffffffffffffffffff0000000000000000000000001",
+    ],
+    [
+        "-7",
+        "2",
+        "-5",
+        "-9",
+        "-e",
+        "-3",
+        "-1",
+        "0",
+        "-5",
+        "-5",
+    ],
+    [
+        "7",
+        "-2",
+        "5",
+        "9",
+        "-e",
+        "-3",
+        "1",
+        "6",
+        "-1",
+        "-7",
+    ],
+    [
+        "-8",
+        "2",
+        "-6",
+        "-a",
+        "-10",
+        "-4",
+        "0",
+        "0",
+        "-6",
+        "-6",
+    ],
+    [
+        "ffffffff00000000ffffffff",
+        "-ffffffff0000",
+        "fffffffeffff00010000ffff",
+        "ffffffff00010000fffeffff",
+        "-fffffffe00000001fffffffe000000010000",
+        "-1000000000000",
+        "ffffffff",
+        "ffffffff0000000000010000",
+        "-ffff00000001",
+        "-ffffffff0000ffff00010001",
+    ],
+    [
+        "7fffffff800000000000000000000000",
+        "800000000000000000000001",
+        "80000000000000000000000000000001",
+        "7ffffffeffffffffffffffffffffffff",
+        "3fffffffc0000000000000007fffffff800000000000000000000000",
+        "fffffffe",
+        "7fffffffffffffff00000002",
+        "800000000000000000000000",
+        "7fffffff800000000000000000000001",
+        "7fffffff000000000000000000000001",
+    ],
+    [
+        "-43ef1ec8800000000000000000000000",
+        "8000000000000000ffffffff",
+        "-43ef1ec7ffffffffffffffff00000001",
+        "-43ef1ec90000000000000000ffffffff",
+        "-21f78f644000000043ef1ec83c10e137800000000000000000000000",
+        "-87de3d90",
+        "-7fffffff7821c27087de3d90",
+        "800000000000000000000000",
+        "-43ef1ec87fffffffffffffff00000001",
+        "-43ef1ec8ffffffffffffffff00000001",
+    ],
+    [
+        "4a90d5950000000000000000ffffffff",
+        "800000000000000000f63d53",
+        "4a90d595800000000000000100f63d52",
+        "4a90d5948000000000000000ff09c2ac",
+        "25486aca800000000047b90a6d07c04e8000000000f63d52ff09c2ad",
+        "9521ab29",
+        "7fffffffff708ded26e6bcb4",
+        "f63d53",
+        "4a90d5958000000000000000ffffffff",
+        "4a90d5958000000000000000ff09c2ac",
+    ],
+    [
+        "8caf2b4db88998d20b5a382e8c3ccb7827bf7e883bf3421ab8780caca224dbd9c2de76a23d6",
+        "-22bd492b03",
+        "8caf2b4db88998d20b5a382e8c3ccb7827bf7e883bf3421ab8780caca224dbd9c0b2a20f8d3",
+        "8caf2b4db88998d20b5a382e8c3ccb7827bf7e883bf3421ab8780caca224dbd9c50a4b34ed9",
+        "-13174948e14f0110dd6e8a60c14c605f9cdcee153340e9d562a3b52dd0ed5dcb006edeb7da68dc0495d82",
+        "-40cb95b799230aaff8f45d91169f36a0394ad88d821ab4c469270e09f84dc16f76",
+        "1699c70374",
+        "8caf2b4db88998d20b5a382e8c3ccb7827bf7e883bf3421ab8780caca224dbd9c0d422200d4",
+        "-218010801",
+        "-8caf2b4db88998d20b5a382e8c3ccb7827bf7e883bf3421ab8780caca224dbd9c0f5a2308d5",
+    ],
+    [
+        "9b8989fe8559e4599ffa0ffc75ba2eef214fa82da8c709d5202652095248d139",
+        "-299678423f25c1f8feb787eb0b608d10897e6df1ddc2a288512a8f3a229e389d",
+        "71f311bc46342260a14288116a59a1de97d13a3bcb04674ccefbc2cf2faa989c",
+        "c5200240c47fa6529eb197e7811abbffaace161f8689ac5d7150e14374e709d6",
+        "-194472c15700340f38fc9a47c97eaf63d34191216e65c55c882476d5a5683c62c735d4981349bc3f12b8f5c9e55c2e6fad05570b126022c9a5d90c5c179ac7f5",
+        "-3",
+        "1ec62137c7e89e6ea3d3783b539887bd84d45e580f7f223c2ca6a45aea6e2762",
+        "920981bc8058240101480814749a22ef2001800c20050955200450015040c121",
+        "-201670003a2401a0600580030a408110883045d05500a20851088d3220962885",
+        "-b21ff1bcba7c25a1614d88177edaa3ffa831c5dc7505ab5d710cdd3370d6e9a6",
+    ],
+    [
+        "d1c5c2e3f5d9d48a256fb36069b208cd4f4b6ce3b389173380f132a83d43d0524f971da56c2e345612f313f8b874622bc70c",
+        "-256ab83adbfe4d5499ba3a5545e86e952adf773e469",
+        "d1c5c2e3f5d9d48a256fb36069b208cd4f4b6ce3b389173380f132a83aed24cea1d738d0229290b0be948d0f65c66ab7e2a3",
+        "d1c5c2e3f5d9d48a256fb36069b208cd4f4b6ce3b389173380f132a83f9a7bd5fd57027ab5c9d7fb67519ae20b22599fab75",
+        "-1ea908040412d7926cb3ad0abe975bb7ccdf9bc220c0283c38d05d9e6defbc95b648698a20cd3f56e809821a3b25c2d7bb656434401dcff3f001e447b3e6eb8ab8f00fe3f9f53ec",
+        "-59b3a7b447e7988d45c62e8293de64373a0ab60935d69b2d8b2f9266a5",
+        "196a6c0060a1f8723a3d767193944593cb12c95b95f",
+        "d1c5c2e3f5d9d48a256fb36069b208cd4f4b6ce3b389173380f132a83d015050420019202424145202a11110a85000080304",
+        "-2142b81a028e050019183a1440c8401428995502061",
+        "-d1c5c2e3f5d9d48a256fb36069b208cd4f4b6ce3b389173380f132a83f157bd1e228f97025b597f346ad9511ead995582365",
+    ],
+    [
+        "-9023af107aea248b",
+        "b4974b1d2f3e89fd14ac2460a1ada76d",
+        "b4974b1d2f3e89fc8488755026c382e2",
+        "-b4974b1d2f3e89fda4cfd3711c97cbf8",
+        "-65ae466ebc138e27d35e295c7b538f7cc02adb8930773c2f",
+        "0",
+        "-9023af107aea248b",
+        "b4974b1d2f3e89fd048c006081058365",
+        "-80038b105a420083",
+        "-b4974b1d2f3e89fd848f8b70db4783e8",
+    ],
+    [
+        "-53912108d078443ab24fc86bdc7949d6b9dac6bfa5789ffd47445cab9b1350031ca8c26dc23d05d33b5346b8de320374f2010eca59b56be8992947dbd0bb7",
+        "-56a2ad7ee77b96227e2919db",
+        "-53912108d078443ab24fc86bdc7949d6b9dac6bfa5789ffd47445cab9b1350031ca8c26dc23d05d33b5346b8de320374f2011434848d5a60528b6fbe62592",
+        "-53912108d078443ab24fc86bdc7949d6b9dac6bfa5789ffd47445cab9b1350031ca8c26dc23d05d33b5346b8de320374f20109602edd7d70dfc71ff93f1dc",
+        "1c47db925dedd6cae581f8d1ef7a9ed64b6bacf492b6e4ab8c7196a5266d64649163c4552b4e290286da0ea9727c871a1fdfee465d0bb504b6cd1459a34b80d3e7ddc3891dca7f92ce48d",
+        "f6eec63472b2ab0499c369bb1b034c0ccc33792de55366e290f177d16d0bb89e0e453a7274b6cd7ed0a331d02c52d4adf1729",
+        "-24c8c522ffe893f2c4103aa4",
+        "-53912108d078443ab24fc86bdc7949d6b9dac6bfa5789ffd47445cab9b1350031ca8c26dc23d05d33b5346b8de320374f2010fea7bf7efffb96b67fbd1bff",
+        "-44a08956a60992007c290993",
+        "53912108d078443ab24fc86bdc7949d6b9dac6bfa5789ffd47445cab9b1350031ca8c26dc23d05d33b5346b8de320374f2010ba07362859f204b60394126c",
+    ],
+];
+
+/// a, n, a × 2^n, and a / 2^n rounded down, in radix 16 but for n.
+const SHIFTS: [(&str, u64, &str, &str); 15] = [
+    (
+        "0",
+        5,
+        "0",
+        "0",
+    ),
+    (
+        "1",
+        0,
+        "1",
+        "1",
+    ),
+    (
+        "1",
+        31,
+        "80000000",
+        "0",
+    ),
+    (
+        "1",
+        32,
+        "100000000",
+        "0",
+    ),
+    (
+        "-1",
+        1,
+        "-2",
+        "-1",
+    ),
+    (
+        "-1",
+        200,
+        "-100000000000000000000000000000000000000000000000000",
+        "-1",
+    ),
+    (
+        "-2",
+        1,
+        "-4",
+        "-1",
+    ),
+    (
+        "-3",
+        1,
+        "-6",
+        "-2",
+    ),
+    (
+        "5",
+        1,
+        "a",
+        "2",
+    ),
+    (
+        "-10000000000000000",
+        64,
+        "-100000000000000000000000000000000",
+        "-1",
+    ),
+    (
+        "-10000000000000001",
+        64,
+        "-100000000000000010000000000000000",
+        "-2",
+    ),
+    (
+        "3844f6bb8bfb1fc474df464558e3dd439a42a3",
+        33,
+        "7089ed7717f63f88e9be8c8ab1c7ba8734854600000000",
+        "1c227b5dc5fd8fe23a6fa322ac71ee",
+    ),
+    (
+        "-2bce32f0d0e4e3041fd90723e8a754512fa901",
+        64,
+        "-2bce32f0d0e4e3041fd90723e8a754512fa9010000000000000000",
+        "-2bce32f0d0e4e3041fd908",
+    ),
+    (
+        "-2dcaba185112bf94a3b85520000000000",
+        37,
+        "-5b957430a2257f294770aa40000000000000000000",
+        "-16e55d0c28895fca51dc2a90",
+    ),
+    (
+        "a8ba2e63dba9732e51278159f",
+        101,
+        "151745cc7b752e65ca24f02b3e0000000000000000000000000",
+        "0",
+    ),
+];
+
+/// a, n, and a to the power n, in radix 16 but for n.
+const POWERS: [(&str, u64, &str); 10] = [
+    ("0", 0, "1"),
+    ("0", 3, "0"),
+    ("1", 1099511627776, "1"),
+    ("-1", 1099511627777, "-1"),
+    ("-1", 1099511627776, "1"),
+    ("2", 100, "10000000000000000000000000"),
+    ("-3", 41, "-1fa2a1cf67b5fb863"),
+    ("a", 30, "c9f2c9cd04674edea40000000"),
+    ("ffffffff", 5, "fffffffb00000009fffffff600000004ffffffff"),
+    ("-200000007", 4, "10000000e00000049800000ab800000961"),
+];
+
+/// Radixes and the text of -0x123456789abcdef0fedcba98765432100f1e2d3c in each.
+const TEXTS: [(u32, &str); 10] = [
+    (
+        2,
+        "-1001000110100010101100111100010011010101111001101111011110000111111101101110010111010100110000111011001010100001100100001000000001111000111100010110100111100",
+    ),
+    (
+        3,
+        "-121100000120220120120120100010100220202220110002202000122222201010121102122100111111102201111021110",
+    ),
+    (
+        7,
+        "-33032242062602321626523154433166330534610603444242453136",
+    ),
+    (
+        8,
+        "-11064254742325715736077556272460731241441001707426474",
+    ),
+    (
+        10,
+        "-103929005321308650682232315874010907443862580540",
+    ),
+    (
+        16,
+        "-123456789abcdef0fedcba98765432100f1e2d3c",
+    ),
+    (
+        31,
+        "-62n7a7h2cslga05art29coq7g3qtiqc8",
+    ),
+    (
+        32,
+        "-28q5cu4qnjff1vmsnac7cl1i207hsb9s",
+    ),
+    (
+        35,
+        "-4xa0cdcp9bn2y9bvanedum8ly4godhk",
+    ),
+    (
+        36,
+        "-24jx5hsbq4ob96uk6jshswjk9b0oocc",
+    ),
+];
+
+/// Integers in radix 16, and the bits of the double nearest each.
+const DOUBLES: [(&str, u64); 22] = [
+    (
+        "0",
+        0x0000000000000000,
+    ),
+    (
+        "1",
+        0x3ff0000000000000,
+    ),
+    (
+        "-1",
+        0xbff0000000000000,
+    ),
+    (
+        "20000000000001",
+        0x4340000000000000,
+    ),
+    (
+        "20000000000003",
+        0x4340000000000002,
+    ),
+    (
+        "-20000000000001",
+        0xc340000000000000,
+    ),
+    (
+        "40000000000002",
+        0x4350000000000000,
+    ),
+    (
+        "40000000000003",
+        0x4350000000000001,
+    ),
+    (
+        "1000000000000080000000000000000",
+        0x4770000000000000,
+    ),
+    (
+        "1000000000000080000000000000001",
+        0x4770000000000001,
+    ),
+    (
+        "1800000000000080000000000000000",
+        0x4778000000000000,
+    ),
+    (
+        "1fffffffffffff",
+        0x433fffffffffffff,
+    ),
+    (
+        "3fffffffffffff",
+        0x4350000000000000,
+    ),
+    (
+        "ffffffffffffffff",
+        0x43f0000000000000,
+    ),
+    (
+        "fffffffffffff800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        0x7fefffffffffffff,
+    ),
+    (
+        "fffffffffffffbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        0x7fefffffffffffff,
+    ),
+    (
+        "fffffffffffffc00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        0x7ff0000000000000,
+    ),
+    (
+        "-fffffffffffffc00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        0xfff0000000000000,
+    ),
+    (
+        "10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        0x7ff0000000000000,
+    ),
+    (
+        "100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        0x7ff0000000000000,
+    ),
+    (
+        "1724806d71ab909ef4f572a",
+        0x457724806d71ab91,
+    ),
+    (
+        "-301c92edabaed2f020abcd4f2a8ae5fc68a71d8ef677facd558569cc4d779378882e0b6fcb88fa47af9f39e8c6341e7b1cb1442c4ecd531e6fa2e412fc47aff120fbb231d6e1dc45099638a4bc6502230913e7f33bee24d",
+        0xeb880e4976d5d769,
+    ),
+];
+
+/// The bits of doubles, and their integer parts in radix 16.
+const TRUNCATED: [(u64, &str); 14] = [
+    (
+        0x0000000000000000,
+        "0",
+    ),
+    (
+        0x8000000000000000,
+        "0",
+    ),
+    (
+        0x3fe0000000000000,
+        "0",
+    ),
+    (
+        0xbfefffffffffffff,
+        "0",
+    ),
+    (
+        0x3ff8000000000000,
+        "1",
+    ),
+    (
+        0xc004000000000000,
+        "-2",
+    ),
+    (
+        0x4330000000000002,
+        "10000000000002",
+    ),
+    (
+        0xc340000000000000,
+        "-20000000000000",
+    ),
+    (
+        0x44b52d02c7e14af6,
+        "152d02c7e14af6000000",
+    ),
+    (
+        0xfe41eb2d66005835,
+        "-23d65acc00b06a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    ),
+    (
+        0x0000000000000001,
+        "0",
+    ),
+    (
+        0x7fefffffffffffff,
+        "fffffffffffff800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    ),
+    (
+        0x41f0000000000000,
+        "100000000",
+    ),
+    (
+        0x43f0000000000000,
+        "10000000000000000",
+    ),
+];
+
+/// The bits of the sum, rounded once, and of the values.
+const SUMS: [(u64, &[u64]); 25] = [
+    (
+        0x0000000000000000,
+        &[0x0000000000000000],
+    ),
+    (
+        0x8000000000000000,
+        &[0x8000000000000000, 0x8000000000000000],
+    ),
+    (
+        0x0000000000000000,
+        &[0x8000000000000000, 0x0000000000000000],
+    ),
+    (
+        0x0000000000000000,
+        &[0x3ff0000000000000, 0xbff0000000000000],
+    ),
+    (
+        0x0000000000000003,
+        &[0x0000000000000001, 0x0000000000000001, 0x0000000000000001],
+    ),
+    (
+        0x0000000000000000,
+        &[0x0000000000000001, 0x8000000000000001],
+    ),
+    (
+        0x4340000000000000,
+        &[0x4340000000000000, 0x3ff0000000000000],
+    ),
+    (
+        0x4340000000000002,
+        &[0x4340000000000000, 0x4008000000000000],
+    ),
+    (
+        0x4340000000000001,
+        &[0x4340000000000000, 0x3ff0000000000000, 0x0000000000000001],
+    ),
+    (
+        0xc340000000000001,
+        &[0xc340000000000000, 0xbff0000000000000, 0x8000000000000001],
+    ),
+    (
+        0x4340000000000000,
+        &[0x4340000000000000, 0x3ff0000000000000, 0x8000000000000001],
+    ),
+    (
+        0x7fefffffffffffff,
+        &[0x7fefffffffffffff, 0x7fefffffffffffff, 0xffefffffffffffff],
+    ),
+    (
+        0x7fefffffffffffff,
+        &[0x7fefffffffffffff, 0x7c80000000000000],
+    ),
+    (
+        0x7ff0000000000000,
+        &[0x7fefffffffffffff, 0x7c90000000000000],
+    ),
+    (
+        0xfff0000000000000,
+        &[0xffefffffffffffff, 0xffefffffffffffff],
+    ),
+    (
+        0x3ff0000000000000,
+        &[0x3fb999999999999a, 0x3fb999999999999a, 0x3fb999999999999a, 0x3fb999999999999a, 0x3fb999999999999a, 0x3fb999999999999a, 0x3fb999999999999a, 0x3fb999999999999a, 0x3fb999999999999a, 0x3fb999999999999a],
+    ),
+    (
+        0x3ff0000000000000,
+        &[0x7fe1ccf385ebc8a0, 0x3ff0000000000000, 0xffe1ccf385ebc8a0, 0x01a56e1fc2f8f359],
+    ),
+    (
+        0x0010000000000000,
+        &[0x000fffffffffffff, 0x0000000000000001],
+    ),
+    (
+        0x3ff0000000000000,
+        &[0x4341c37937e08000, 0x3ff0000000000000, 0x3c9cd2b297d889bc, 0xc341c37937e08000],
+    ),
+    (
+        0x7fe0000000000000,
+        &[0x7fe0000000000000, 0x8000000000000001],
+    ),
+    (
+        0x3ff0000000000000,
+        &[0x4408000000000000, 0x3ff0000000000000, 0xc408000000000000],
+    ),
+    (
+        0x0170000000000000,
+        &[0x7bf0000000000000, 0x0170000000000000, 0xfbf0000000000000],
+    ),
+    (
+        0xc61755631c504d6f,
+        &[0x4593c736bb8f1a30, 0xb5979473c90ff12d, 0xbe772eebb0858cfd, 0x42beb4b9d90685e7, 0xc617692a530bdc8a],
+    ),
+    (
+        0xcbe4892a2e740fd2,
+        &[0xbb7156fb7736e937, 0xcbe4892a270f997a, 0xc84bae9e81d949bc, 0xc842f461b3d1a5f8, 0xca4d908ae43aaf48, 0xc984e7a23ff8a5ec, 0x3f73be8cd16d45d0, 0x40d42b6496af29a0, 0x3e1bab2296400ca0],
+    ),
+    (
+        0x4c2945043221ec36,
+        &[0x3cfc558a2b247b00, 0xc2bb105331e8057c, 0xb9f90655fc32606e, 0xc736dae8d692804c, 0xb9d8c910f85f6d17, 0x3aee6406cdfa0593, 0x3ccb3923d9a38d4a, 0x3e91498b5c871440, 0x453b35302f01bc90, 0xbee68a7c7569528f, 0x3e1213b2e1b19548, 0x4c2945043221ec36, 0x43c8f0fe5bf2cba0, 0xc3b84ff76493f166],
+    ),
+];
+
+/// The bits of the length, rounded once, and of the coordinates.
+const LENGTHS: [(u64, &[u64]); 18] = [
+    (
+        0x4014000000000000,
+        &[0x4008000000000000, 0x4010000000000000],
+    ),
+    (
+        0x4014000000000000,
+        &[0xc008000000000000, 0xc010000000000000],
+    ),
+    (
+        0x4014000000000000,
+        &[0x0000000000000000, 0xc014000000000000],
+    ),
+    (
+        0x4008000000000000,
+        &[0x3ff0000000000000, 0x4000000000000000, 0x4000000000000000],
+    ),
+    (
+        0x40052a7fa9d2f8ea,
+        &[0x3ff0000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x3ff0000000000000],
+    ),
+    (
+        0x7e5ddd4baa009303,
+        &[0x7e51eb2d66005835, 0x7e57e43c8800759c],
+    ),
+    (
+        0x01cac9a7b3b7302f,
+        &[0x01c01297d23ab683, 0x01c56e1fc2f8f359],
+    ),
+    (
+        0x0000000000000001,
+        &[0x0000000000000001, 0x0000000000000001],
+    ),
+    (
+        0x0000000000000005,
+        &[0x0000000000000003, 0x0000000000000004],
+    ),
+    (
+        0x7fefffffffffffff,
+        &[0x7fefffffffffffff, 0x3ff0000000000000],
+    ),
+    (
+        0x7ff0000000000000,
+        &[0x7fefffffffffffff, 0x7fefffffffffffff],
+    ),
+    (
+        0x3ff0000000000000,
+        &[0x3ff0000000000000, 0x3e112e0be826d695],
+    ),
+    (
+        0x6974e718d7d7625a,
+        &[0x6974e718d7d7625a, 0x16687e92154ef7ac],
+    ),
+    (
+        0x3fe186f174f88472,
+        &[0x3fb999999999999a, 0x3fc999999999999a, 0x3fd3333333333333, 0x3fd999999999999a],
+    ),
+    (
+        0x7febb67ae8584caa,
+        &[0x7fdfffffffffffff, 0x7fdfffffffffffff, 0x7fdfffffffffffff],
+    ),
+    (
+        0x3fc595b74824b890,
+        &[0x3fb358a44a3b0070, 0x3fc34bc6424703fc],
+    ),
+    (
+        0x4000266417cc78c2,
+        &[0x3fcc9857f97419ce, 0x3ff4d66a13bc1b5b, 0x3ff86b5b9d0abb03],
+    ),
+    (
+        0x40049e51a182f6f5,
+        &[0x3fb7e713f8453898, 0x3fb9bdb9c6788a8c, 0x3fba1e0096ea0261, 0x3fc005ffbd153f1a, 0x3fccc44ddc95d944, 0x3fd55e2d2a871738, 0x400440c8d317b9d4, 0x3fc4d093bfd42900],
+    ),
+];
+
+/// The bits of x, n, and the bits of x × 2^n, rounded once.
+const PRODUCTS: [(u64, i32, u64); 33] = [
+    (0x3ff0000000000000, 0, 0x3ff0000000000000),
+    (0x3ff0000000000000, 10, 0x4090000000000000),
+    (0xbff8000000000000, -3, 0xbfc8000000000000),
+    (0x3ff0000000000000, 1023, 0x7fe0000000000000),
+    (0x3ff0000000000000, 1024, 0x7ff0000000000000),
+    (0xbff0000000000000, 1024, 0xfff0000000000000),
+    (0x3ff0000000000000, -1074, 0x0000000000000001),
+    (0x3ff0000000000000, -1075, 0x0000000000000000),
+    (0x3ff8000000000000, -1075, 0x0000000000000001),
+    (0xbff0000000000000, -1076, 0x8000000000000000),
+    (0x0000000000000001, 2097, 0x7fe0000000000000),
+    (0x0000000000000001, 2098, 0x7ff0000000000000),
+    (0x7fefffffffffffff, -2098, 0x0000000000000001),
+    (0x7fefffffffffffff, -2097, 0x0000000000000002),
+    (0x3fb999999999999a, -1060, 0x0000000000000666),
+    (0x3ff0000000000001, -1023, 0x0008000000000000),
+    (0x3ff8000000000000, -1074, 0x0000000000000002),
+    (0x4008000000000000, -1075, 0x0000000000000002),
+    (0x4004000000000000, -1074, 0x0000000000000002),
+    (0x7fefffffffffffff, 1, 0x7ff0000000000000),
+    (0x3ff0000000000000, 2147483647, 0x7ff0000000000000),
+    (0x3ff0000000000000, -2147483648, 0x0000000000000000),
+    (0x0000000000000000, 2147483647, 0x0000000000000000),
+    (0x8000000000000000, 5, 0x8000000000000000),
+    (0x3ff0000000000003, -1024, 0x0004000000000001),
+    (0x3ff0000000000001, -1074, 0x0000000000000001),
+    (0x0000000000000001, 1074, 0x3ff0000000000000),
+    (0x0000000000000001, 3000, 0x7ff0000000000000),
+    (0x7e37e43c8800759c, -2050, 0x000000000017e43d),
+    (0x01a56e1fc2f8f359, 2020, 0x7fe56e1fc2f8f359),
+    (0x0000000000000001, 3070, 0x7ff0000000000000),
+    (0x7fefffffffffffff, -2961, 0x0000000000000000),
+    (0xffefffffffffffff, -3500, 0x8000000000000000),
+];
+#[test]
+#[partial]
+fn sums_and_differences() {
+    for row in &PAIRS {
+        let (a, b) = (hex(row[0]), hex(row[1]));
+        assert!(a.add(&b) == hex(row[2]));
+        assert!(b.add(&a) == hex(row[2]));
+        assert!(a.subtract(&b) == hex(row[3]));
+        assert!(b.subtract(&a) == hex(row[3]).negate());
+    }
+}
+
+#[test]
+#[partial]
+fn products() {
+    for row in &PAIRS {
+        let (a, b) = (hex(row[0]), hex(row[1]));
+        assert!(is(a.multiply(&b), row[4]));
+        assert!(is(b.multiply(&a), row[4]));
+    }
+}
+
+#[test]
+#[partial]
+fn quotients_and_remainders() {
+    for row in &PAIRS {
+        let (a, b) = (hex(row[0]), hex(row[1]));
+        match a.divide(&b) {
+            Ok((quotient, rest)) => {
+                assert!(quotient == hex(row[5]));
+                assert!(rest == hex(row[6]));
+            }
+            Err(error) => assert!(b.is_zero() && error == BigIntError::DivisionByZero),
+        }
+    }
+}
+
+#[test]
+#[partial]
+fn bitwise_operators() {
+    for row in &PAIRS {
+        let (a, b) = (hex(row[0]), hex(row[1]));
+        assert!(a.and(&b) == hex(row[7]));
+        assert!(a.or(&b) == hex(row[8]));
+        assert!(a.xor(&b) == hex(row[9]));
+    }
+    assert!(hex("0").not() == hex("-1"));
+    assert!(hex("-1").not() == hex("0"));
+    assert!(hex("ffffffff").not() == hex("-100000000"));
+    assert!(hex("-100000000").not() == hex("ffffffff"));
+}
+
+#[test]
+#[partial]
+fn shifts() {
+    for &(a, count, left, right) in &SHIFTS {
+        let a = hex(a);
+        assert!(is(a.shift_left(count), left));
+        assert!(a.shift_right(count) == hex(right));
+    }
+    assert!(hex("-5").shift_right(u64::MAX) == hex("-1"));
+    assert!(hex("5").shift_right(u64::MAX).is_zero());
+    assert!(is(hex("0").shift_left(u64::MAX), "0"));
+}
+
+#[test]
+#[partial]
+fn powers() {
+    for &(base, exponent, expected) in &POWERS {
+        assert!(is(hex(base).power(exponent), expected));
+    }
+}
+
+#[test]
+#[partial]
+fn the_size_limit() {
+    let longest = match hex("1").shift_left(MAX_BITS - 1) {
+        Ok(value) => value,
+        Err(_error) => panic!("within the limit"),
+    };
+    assert!(longest.bit_length() == MAX_BITS);
+    assert!(fails(longest.shift_left(1), BigIntError::TooLarge));
+    assert!(fails(longest.multiply(&hex("2")), BigIntError::TooLarge));
+    assert!(fails(hex("1").shift_left(MAX_BITS), BigIntError::TooLarge));
+    assert!(fails(hex("2").power(MAX_BITS), BigIntError::TooLarge));
+    assert!(fails(hex("-3").power(u64::MAX), BigIntError::TooLarge));
+}
+
+#[test]
+#[partial]
+fn zero_times_an_integer_beyond_the_size_limit() {
+    let longest = match hex("1").shift_left(MAX_BITS - 1) {
+        Ok(value) => value,
+        Err(_error) => panic!("within the limit"),
+    };
+    let double = longest.add(&longest);
+    let longer = double.add(&double);
+    assert!(longer.bit_length() == MAX_BITS + 2);
+    assert!(is(BigInt::zero().multiply(&longer), "0"));
+    assert!(is(longer.multiply(&BigInt::zero()), "0"));
+    assert!(is(BigInt::zero().multiply(&BigInt::zero()), "0"));
+    assert!(fails(longer.multiply(&hex("1")), BigIntError::TooLarge));
+}
+
+#[test]
+#[partial]
+fn text_beyond_the_size_limit() {
+    // The fewest digits in radix 32, of 5 bits each, that no integer within the limit has.
+    let count = (MAX_BITS / 5 + 2) as usize;
+    let mut digits: Vec<u8> = Vec::new();
+    digits.resize_with_copies(count, b'1');
+    match str::from_utf8(&digits) {
+        Ok(text) => assert!(fails(BigInt::from_text(text, 32), BigIntError::TooLarge)),
+        Err(_error) => panic!("ASCII"),
+    }
+}
+
+#[test]
+#[partial]
+fn order_and_equality() {
+    let ascending = [
+        "-10000000000000000", "-ffffffffffffffff", "-100000000", "-2", "-1", "0", "1", "2", "ffffffff", "100000000",
+        "10000000000000000",
+    ];
+    let mut i = 0;
+    while i < ascending.len() {
+        let mut j = 0;
+        while j < ascending.len() {
+            let (a, b) = (hex(ascending[i]), hex(ascending[j]));
+            let expected = if i < j {
+                Ordering::Less
+            } else if i == j {
+                Ordering::Equal
+            } else {
+                Ordering::Greater
+            };
+            assert!(a.compare(&b) == expected);
+            assert!((a == b) == (i == j));
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+#[test]
+#[partial]
+fn signs_and_lengths() {
+    assert!(BigInt::zero().is_zero() && !BigInt::zero().is_negative());
+    assert!(!BigInt::zero().negate().is_negative());
+    assert!(BigInt::zero() == hex("-0"));
+    assert!(hex("-1").is_negative() && !hex("-1").is_zero());
+    assert!(hex("-1").negate() == hex("1"));
+    for &(text, length) in &[("0", 0), ("1", 1), ("-ff", 8), ("100", 9), ("ffffffff", 32), ("-100000000", 33)] {
+        assert!(hex(text).bit_length() == length);
+    }
+}
+
+#[test]
+#[partial]
+fn text_in_every_kind_of_radix() {
+    for &(radix, text) in &TEXTS {
+        match BigInt::from_text(text, radix) {
+            Ok(value) => {
+                assert!(value == hex("-123456789abcdef0fedcba98765432100f1e2d3c"));
+                assert!(writes(&value, radix, text));
+            }
+            Err(_error) => panic!("no integer"),
+        }
+    }
+    assert!(writes(&BigInt::from(-1295i64), 36, "-zz"));
+    assert!(writes(&BigInt::zero(), 2, "0"));
+    assert!(hex("+00ABCdef") == BigInt::from(0xabcdefu64));
+    // Zeros inside, over more than one group of digits.
+    assert!(writes(&BigInt::from(1_000_000_000_000_000_000_000u128), 10, "1000000000000000000000"));
+}
+
+#[test]
+#[partial]
+fn text_that_is_no_integer() {
+    assert!(fails(BigInt::from_text("", 10), BigIntError::NoDigits));
+    assert!(fails(BigInt::from_text("-", 10), BigIntError::NoDigits));
+    assert!(fails(BigInt::from_text("12a", 10), BigIntError::InvalidDigit { at: 2 }));
+    assert!(fails(BigInt::from_text("--1", 10), BigIntError::InvalidDigit { at: 1 }));
+    assert!(fails(BigInt::from_text(" 1", 10), BigIntError::InvalidDigit { at: 0 }));
+    assert!(fails(BigInt::from_text("0x1", 16), BigIntError::InvalidDigit { at: 1 }));
+    assert!(fails(BigInt::from_text("2", 2), BigIntError::InvalidDigit { at: 0 }));
+    assert!(fails(BigInt::from_text("[", 36), BigIntError::InvalidDigit { at: 0 }));
+    for &radix in &[0, 1, 37, u32::MAX] {
+        assert!(fails(BigInt::from_text("1", radix), BigIntError::InvalidRadix));
+        assert!(fails(hex("1").to_text(radix), BigIntError::InvalidRadix));
+    }
+}
+
+#[test]
+#[partial]
+fn standard_integers() {
+    for &(value, text) in &[
+        (0, "0"), (1, "1"), (-1, "-1"), (0x1_0000_0000, "100000000"), (i64::MAX as i128, "7fffffffffffffff"),
+        (i64::MIN as i128, "-8000000000000000"), (0x8000_0000_0000_0000, "8000000000000000"),
+        (-0x8000_0000_0000_0001, "-8000000000000001"), (u64::MAX as i128, "ffffffffffffffff"),
+        (0x1_0000_0000_0000_0000, "10000000000000000"), (i128::MAX, "7fffffffffffffffffffffffffffffff"),
+        (i128::MIN, "-80000000000000000000000000000000"),
+    ] {
+        let big = hex(text);
+        assert!(BigInt::from(value) == big);
+        assert!(i128::try_from(&big) == Ok(value));
+        let expected = if value < 0 { Err(BigIntError::OutOfRange) } else { Ok(value as u128) };
+        assert!(u128::try_from(&big) == expected);
+        if value >= i64::MIN as i128 && value <= i64::MAX as i128 {
+            assert!(BigInt::from(value as i64) == big);
+            assert!(i64::try_from(&big) == Ok(value as i64));
+        } else {
+            assert!(i64::try_from(&big) == Err(BigIntError::OutOfRange));
+        }
+        if value >= 0 && value <= u64::MAX as i128 {
+            assert!(BigInt::from(value as u64) == big);
+            assert!(u64::try_from(&big) == Ok(value as u64));
+        } else {
+            assert!(u64::try_from(&big) == Err(BigIntError::OutOfRange));
+        }
+    }
+    let largest = hex("ffffffffffffffffffffffffffffffff");
+    assert!(BigInt::from(u128::MAX) == largest);
+    assert!(u128::try_from(&largest) == Ok(u128::MAX));
+    assert!(i128::try_from(&largest) == Err(BigIntError::OutOfRange));
+    assert!(i128::try_from(&largest.negate()) == Err(BigIntError::OutOfRange));
+    assert!(i128::try_from(&hex("80000000000000000000000000000000")) == Err(BigIntError::OutOfRange));
+    assert!(u128::try_from(&hex("100000000000000000000000000000000")) == Err(BigIntError::OutOfRange));
+}
+
+#[test]
+#[partial]
+fn integers_to_doubles() {
+    for &(text, bits) in &DOUBLES {
+        assert!(has_bits(hex(text).to_f64(), bits));
+    }
+}
+
+#[test]
+#[partial]
+fn doubles_to_integers() {
+    for &(bits, text) in &TRUNCATED {
+        match BigInt::from_f64(f64::from_bits(bits)) {
+            Some(value) => assert!(value == hex(text)),
+            None => panic!("a finite double"),
+        }
+    }
+    for &bits in &[NAN, INFINITY, SIGN + INFINITY] {
+        assert!(BigInt::from_f64(f64::from_bits(bits)).is_none());
+    }
+}
+
+#[test]
+#[partial]
+fn exact_sums() {
+    for &(expected, bits) in &SUMS {
+        let mut values: Vec<f64> = Vec::new();
+        for &value in bits {
+            values.push(f64::from_bits(value));
+        }
+        assert!(has_bits(fsum(&values), expected));
+    }
+    assert!(has_bits(fsum(&[]), SIGN));
+    let infinity = f64::from_bits(INFINITY);
+    assert!(has_bits(fsum(&[1.0, infinity, -1.0]), INFINITY));
+    assert!(has_bits(fsum(&[1.0, -infinity, -infinity]), SIGN + INFINITY));
+    assert!(fsum(&[infinity, 1.0, -infinity]).is_nan());
+    assert!(fsum(&[-infinity, infinity]).is_nan());
+    assert!(fsum(&[infinity, f64::from_bits(NAN)]).is_nan());
+    assert!(fsum(&[f64::from_bits(NAN), 1.0]).is_nan());
+}
+
+#[test]
+#[partial]
+fn lengths() {
+    for &(expected, bits) in &LENGTHS {
+        let mut coordinates: Vec<f64> = Vec::new();
+        for &value in bits {
+            coordinates.push(f64::from_bits(value));
+        }
+        assert!(has_bits(hypot(&coordinates), expected));
+    }
+    assert!(has_bits(hypot(&[]), 0));
+    assert!(has_bits(hypot(&[-0.0, -0.0]), 0));
+    let infinity = f64::from_bits(INFINITY);
+    assert!(has_bits(hypot(&[f64::from_bits(NAN), -infinity]), INFINITY));
+    assert!(hypot(&[1.0, f64::from_bits(NAN)]).is_nan());
+}
+
+#[test]
+#[partial]
+fn products_by_powers_of_two() {
+    for &(x, exponent, expected) in &PRODUCTS {
+        assert!(has_bits(ldexp(f64::from_bits(x), exponent), expected));
+    }
+    let infinity = f64::from_bits(INFINITY);
+    assert!(has_bits(ldexp(-infinity, i32::MIN), SIGN + INFINITY));
+    assert!(ldexp(f64::from_bits(NAN), 3).is_nan());
+}
+
+/// The value of a finite binary16 number that is not negative, by its definition.
+#[partial]
+fn half_value(bits: u32) -> f64 {
+    let exponent = (bits / 1024) as i32;
+    let fraction = bits % 1024;
+    if exponent == 0 {
+        ldexp(fraction as f64, -24)
+    } else {
+        ldexp((1024 + fraction) as f64, exponent - 25)
+    }
+}
+
+#[test]
+#[partial]
+fn every_binary16_number() {
+    let mut bits: u32 = 0;
+    while bits < 0x7c00 {
+        let value = half_value(bits);
+        assert!(has_bits(from_f16_bits(bits as u16), value.to_bits()));
+        assert!(has_bits(from_f16_bits((bits + 0x8000) as u16), value.to_bits() ^ SIGN));
+        assert!(to_f16_bits(value) as u32 == bits);
+        assert!(to_f16_bits(f64::from_bits(value.to_bits() ^ SIGN)) as u32 == bits + 0x8000);
+        // Halfway to the next number, which is 65536 after the last, and one double to either side.
+        let next = if bits == 0x7bff { 65536.0 } else { half_value(bits + 1) };
+        let middle = fsum(&[ldexp(value, -1), ldexp(next, -1)]).to_bits();
+        assert!(to_f16_bits(f64::from_bits(middle)) as u32 == bits + bits % 2);
+        assert!(to_f16_bits(f64::from_bits(middle.wrapping_sub(1))) as u32 == bits);
+        assert!(to_f16_bits(f64::from_bits(middle.wrapping_add(1))) as u32 == bits + 1);
+        bits += 1;
+    }
+    assert!(has_bits(from_f16_bits(0x7c00), INFINITY));
+    assert!(has_bits(from_f16_bits(0xfc00), SIGN + INFINITY));
+    assert!(to_f16_bits(f64::from_bits(INFINITY)) == 0x7c00);
+    assert!(to_f16_bits(-1.0e300) == 0xfc00);
+    assert!(to_f16_bits(-5.0e-324) == 0x8000);
+    assert!(to_f16_bits(f64::from_bits(NAN)) % 0x8000 == 0x7e00);
+    let mut nan: u32 = 0x7c01;
+    while nan < 0x8000 {
+        assert!(from_f16_bits(nan as u16).is_nan() && from_f16_bits((nan + 0x8000) as u16).is_nan());
+        nan += 1;
+    }
+}
+
+/// 2^`n` - 1.
+fn mersenne(n: u64) -> Result<BigInt, BigIntError> {
+    let power = BigInt::from(2u64).power(n)?;
+    Ok(power.subtract(&BigInt::from(1u64)))
+}
+
+#[test]
+#[partial]
+fn the_example_of_the_readme() {
+    match mersenne(127) {
+        Ok(value) => assert!(writes(&value, 10, "170141183460469231731687303715884105727")),
+        Err(_error) => panic!("within the limit"),
+    }
+    assert!(fsum(&[1e16, 1.0, -1e16]) == 1.0);
+}

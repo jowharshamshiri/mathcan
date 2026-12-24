@@ -1,0 +1,41 @@
+// Copyright 2026 The mathcan contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Doubles as their bits, for the other modules.
+
+use core::num::MaybeNan;
+
+/// A double in the middle of a computation, whose arithmetic may make a NaN.
+pub(crate) type Real = MaybeNan<f64>;
+
+/// The bits of +0, -0, the infinities and a quiet NaN.
+pub(crate) const ZERO_BITS: u64 = 0;
+pub(crate) const NEGATIVE_ZERO_BITS: u64 = 0x8000_0000_0000_0000;
+pub(crate) const INFINITY_BITS: u64 = 0x7ff0_0000_0000_0000;
+pub(crate) const NEGATIVE_INFINITY_BITS: u64 = 0xfff0_0000_0000_0000;
+pub(crate) const NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
+/// The sign bit.
+pub(crate) const SIGN: u64 = 0x8000_0000_0000_0000;
+
+/// 2, for the left of an operator, where a bare literal would be an `f64`.
+pub(crate) const TWO: Real = 2.0;
+
+/// The double whose bits these are.
+pub(crate) fn real(bits: u64) -> Real {
+    MaybeNan::new(f64::from_bits(bits))
+}
+
+/// The bits of a double without their sign.
+pub(crate) fn magnitude(bits: u64) -> u64
+    ensures { result ≡ bits % 9223372036854775808 }
+{
+    bits % SIGN
+}
+
+/// The number of leading zero bits of a word that is not zero.
+pub(crate) fn leading_zeros(n: u64) -> u64
+    requires { 0 < n }
+    ensures { result < 64 }
+{
+    n.leading_zeros() as u64
+}

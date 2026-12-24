@@ -1,0 +1,40 @@
+// Copyright 2026 The mathcan contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What can go wrong with an integer.
+
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+
+/// Why an operation on integers gives no result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BigIntError {
+    /// The divisor is zero.
+    DivisionByZero,
+    /// The result would have more than `MAX_BITS` bits.
+    TooLarge,
+    /// The integer is not a value of the type that it is converted to.
+    OutOfRange,
+    /// The radix is not from 2 to 36.
+    InvalidRadix,
+    /// The text has no digits.
+    NoDigits,
+    /// The byte at `at` is no digit of the radix.
+    InvalidDigit { at: usize },
+}
+
+impl Display for BigIntError {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            BigIntError::DivisionByZero => f.write_str("division by zero"),
+            BigIntError::TooLarge => f.write_str("the integer would be too large"),
+            BigIntError::OutOfRange => f.write_str("the integer is out of the type's range"),
+            BigIntError::InvalidRadix => f.write_str("the radix is not from 2 to 36"),
+            BigIntError::NoDigits => f.write_str("the text has no digits"),
+            BigIntError::InvalidDigit { at } => write!(f, "invalid digit at position {at}"),
+        }
+    }
+}
+
+impl Error for BigIntError {}
