@@ -889,6 +889,27 @@ fn products() {
 
 #[test]
 #[partial]
+fn products_in_place() {
+    for row in &PAIRS {
+        for &factor in &[0, 1, 10, 0x8000_0000, u32::MAX] {
+            let mut value = hex(row[0]);
+            assert!(value.multiply_by(factor) == Ok(()));
+            assert!(hex(row[0]).multiply(&BigInt::from(factor as u64)) == Ok(value));
+        }
+    }
+    // Close to the limit: a product that just fits, and one that does not and leaves the integer as it was.
+    let mut value = match hex("-1").shift_left(MAX_BITS - 2) {
+        Ok(value) => value,
+        Err(_error) => panic!("within the limit"),
+    };
+    assert!(value.multiply_by(2) == Ok(()));
+    assert!(value.bit_length() == MAX_BITS && value.is_negative());
+    assert!(value.multiply_by(2) == Err(BigIntError::TooLarge));
+    assert!(value.bit_length() == MAX_BITS && value.is_negative());
+}
+
+#[test]
+#[partial]
 fn quotients_and_remainders() {
     for row in &PAIRS {
         let (a, b) = (hex(row[0]), hex(row[1]));

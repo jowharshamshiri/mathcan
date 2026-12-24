@@ -14,7 +14,7 @@ from Rattle.mathcan.crate.given use
     magnitude-estimate-given, magnitude-mul_add-given, magnitude-multiply-given, magnitude-multiply_subtract-given,
     magnitude-shift_left-given, magnitude-shift_right-given, magnitude-shifted_limbs-given,
     magnitude-significant-given, magnitude-subtract-given, magnitude-to_digits-given, magnitude-trim-given,
-    magnitude-trimmed-given, magnitude-twos_complement-given, magnitude-word_bits-given, sum-any_below-given,
+    magnitude-trimmed-given, magnitude-twos_complement-given, sum-any_below-given,
     sum-at_least-given, sum-carry_in-given, sum-nearest-given, sum-subtract-given
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -54,12 +54,6 @@ abbrev pub magnitude-trimmed {𝓁} : magnitude-trimmed-given {𝓁, _}
 magnitude-trimmed = record {
   loop-i = λ now. ⊤;
   loop-i-measure = λ now. now.count - now.i;
-}
-
-abbrev pub magnitude-word_bits {𝓁} : magnitude-word_bits-given {𝓁, _}
-magnitude-word_bits = record {
-  loop-bits = λ now. now.bits ≤ 32;
-  loop-bits-measure = λ now. 32 - now.bits;
 }
 
 abbrev pub magnitude-any_below {𝓁} : magnitude-any_below-given {𝓁, _}

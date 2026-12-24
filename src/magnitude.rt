@@ -98,11 +98,7 @@ pub(crate) fn low_u64(limbs: &[u32]) -> u64 {
 pub(crate) fn word_bits(word: u32) -> u32
     ensures { result ≤ 32 }
 {
-    let mut bits: u32 = 0;
-    while bits < 32 && (word >> bits) != 0 {
-        bits += 1;
-    }
-    bits
+    32 - word.leading_zeros()
 }
 
 /// The number of bits of the number: 0 for zero.

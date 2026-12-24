@@ -140,6 +140,21 @@ impl BigInt {
         BigInt::bounded(negative, magnitude::multiply(&self.magnitude, &other.magnitude))
     }
 
+    /// Multiplies `self` by `factor` in place, which is quicker than `multiply`; `TooLarge` beyond `MAX_BITS` bits, and
+    /// then `self` is as it was.
+    pub fn multiply_by(&mut self, factor: u32) -> Result<(), BigIntError> {
+        // The product has at most 32 bits more.
+        if self.bits() + 32 > MAX_BITS as u128 {
+            *self = self.multiply(&BigInt::from(factor as u64))?;
+            return Ok(());
+        }
+        magnitude::mul_add(&mut self.magnitude, factor, 0);
+        if self.magnitude.len() == 0 {
+            self.negative = false;
+        }
+        Ok(())
+    }
+
     /// The quotient, rounded toward zero, and the remainder, which has the sign of `self`.
     pub fn divide(&self, divisor: &BigInt) -> Result<(BigInt, BigInt), BigIntError> {
         if divisor.is_zero() {

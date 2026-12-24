@@ -39,6 +39,7 @@ impl BigInt {
     pub fn add(&self, other: &BigInt) -> BigInt
     pub fn subtract(&self, other: &BigInt) -> BigInt
     pub fn multiply(&self, other: &BigInt) -> Result<BigInt, BigIntError>
+    pub fn multiply_by(&mut self, factor: u32) -> Result<(), BigIntError>
     pub fn divide(&self, divisor: &BigInt) -> Result<(BigInt, BigInt), BigIntError>
     pub fn power(&self, exponent: u64) -> Result<BigInt, BigIntError>
     pub fn shift_left(&self, count: u64) -> Result<BigInt, BigIntError>
@@ -64,6 +65,7 @@ pub fn from_f16_bits(bits: u16) -> f64
 
 ### Integers
 
+- `multiply_by` is `multiply` in place, for a small factor. After an error the integer is as it was.
 - `divide` gives the quotient, rounded toward zero, and the remainder, which has the sign of the dividend.
 - `shift_right` rounds toward -∞, so -1 stays -1.
 - `not`, `and`, `or` and `xor` see a negative integer as two's complement of unbounded width: `not` of `a` is -`a` - 1.
@@ -78,7 +80,7 @@ pub fn from_f16_bits(bits: u16) -> f64
 | Error | When |
 |---|---|
 | `DivisionByZero` | the divisor is zero |
-| `TooLarge` | the result of `multiply`, `power`, `shift_left` or `from_text` would have more than `MAX_BITS` bits |
+| `TooLarge` | the result of `multiply`, `multiply_by`, `power`, `shift_left` or `from_text` would have more than `MAX_BITS` bits |
 | `OutOfRange` | `try_from` meets an integer that its type cannot hold |
 | `InvalidRadix` | the radix is not from 2 to 36 |
 | `NoDigits` | the text is empty, or only a sign |
@@ -98,7 +100,7 @@ A text with too many digits for `MAX_BITS` is `TooLarge` before its digits are l
 
 ## Limits
 
-- `multiply`, `power`, `shift_left` and `from_text` give at most `MAX_BITS` bits, 128 MiB. `add`, `subtract`, `not`, `and`, `or` and
+- `multiply`, `multiply_by`, `power`, `shift_left` and `from_text` give at most `MAX_BITS` bits, 128 MiB. `add`, `subtract`, `not`, `and`, `or` and
   `xor` have no limit, and give at most one bit more than their longer operand has.
 - **`MAX_BITS` does not bound the time.** `multiply`, `divide`, `power`, `from_text` and `to_text` take time that grows with the square of
   the length. One call on integers near the limit can take days. If the input is not yours, look at `bit_length`, or at the
