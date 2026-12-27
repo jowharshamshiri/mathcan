@@ -3,9 +3,9 @@
 
 module(name = "can.mathcan")
 
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 local_path_override(
     module_name = "rattle",
     path = ".rack/toolchain/rattle",
 )
-# rack-generated sha256:e7b040416e7f08bfc8212b9632b3164d69a11d9040473a962820e6a8c3374049
+# rack-generated sha256:23ed200030e221d6496a8ddaa2c144bda206f954f5f3376ac96e1805774e4249

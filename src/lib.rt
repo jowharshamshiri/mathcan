@@ -8,7 +8,7 @@
 //! Every function here ends, never panics and stays in bounds, for every argument: that is proved. That the results
 //! are right is only tested.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod conversion;

@@ -7,7 +7,7 @@
 | `src/` | The can's source and its tests |
 | `specs/`, `proofs/` | What its functions may do beside their results, and the loops' invariants |
 
-You need rack, the project tool of RattleRack, and its toolchain 0.3.58. Before a change is done:
+You need rack, the project tool of RattleRack, and its toolchain 0.27.376. Before a change is done:
 
 ```sh
 rack lock && rack test        # every proof, and the tests
